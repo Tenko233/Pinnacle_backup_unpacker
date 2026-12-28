@@ -130,6 +130,8 @@ class PinnacleApp:
         )
         if files:
             self.tar_files = list(files)
+            self._clear_scan_results()
+            self.log(f"Selected {len(files)} .tar file(s); cleared previous scan results.")
             self._update_tar_combo()
 
     def _update_tar_combo(self):
@@ -145,12 +147,17 @@ class PinnacleApp:
         # keep the summary text; the dropdown itself already listed the files
         self._update_tar_combo()
 
+    def _clear_scan_results(self):
+        """Drop the previously scanned patients and the tree view entries."""
+        self.patients = []
+        self.tree.delete(*self.tree.get_children())
+
     def scan(self):
         if not self.tar_files:
             messagebox.showwarning("Warning", "Please select .tar file(s) first")
             return
         self.log("Scanning .tar files ...")
-        self.patients = []
+        self._clear_scan_results()
         for t in self.tar_files:
             self.log(f"  Scanning {os.path.basename(t)} ...")
             try:
@@ -244,16 +251,22 @@ class PinnacleApp:
             return
         self.export_btn.configure(state="disabled")
         self.progress.start(12)
-        threading.Thread(target=self._export_worker, args=(checked, types, out_dir), daemon=True).start()
+        # Snapshot the scan results so that loading new tar files while an
+        # export is running (which clears self.patients) cannot corrupt it.
+        threading.Thread(
+            target=self._export_worker,
+            args=(checked, types, out_dir, list(self.patients), list(self.tar_files)),
+            daemon=True,
+        ).start()
 
-    def _export_worker(self, checked, types, out_dir):
+    def _export_worker(self, checked, types, out_dir, patients, tar_files):
         work_dir = tempfile.mkdtemp(prefix="pinnacle_export_")
         try:
             for pi, pj in checked:
-                patient = self.patients[pi]
+                patient = patients[pi]
                 plan = patient["plans"][pj]
                 plan_dir = f"Plan_{plan['plan_id']}"
-                tar = self._find_tar_for(patient["dir_name"])
+                tar = self._find_tar_for(patient["dir_name"], patients, tar_files)
                 if tar is None:
                     self.log(f"[Error] tar file not found for {patient['dir_name']}")
                     continue
@@ -267,11 +280,13 @@ class PinnacleApp:
         finally:
             self.root.after(0, self._export_done)
 
-    def _find_tar_for(self, patient_dir_name):
-        for p in self.patients:
+    def _find_tar_for(self, patient_dir_name, patients=None, tar_files=None):
+        patients = self.patients if patients is None else patients
+        tar_files = self.tar_files if tar_files is None else tar_files
+        for p in patients:
             if p["dir_name"] == patient_dir_name:
-                return p.get("tar_path") or (self.tar_files[0] if self.tar_files else None)
-        return self.tar_files[0] if self.tar_files else None
+                return p.get("tar_path") or (tar_files[0] if tar_files else None)
+        return tar_files[0] if tar_files else None
 
     def _export_done(self):
         self.progress.stop()
