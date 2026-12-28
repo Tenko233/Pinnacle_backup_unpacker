@@ -89,7 +89,6 @@ PinnacleBackupExporter.exe --selftest <backup.tar> <outdir> <logfile>
 | `_make_rtdose.py` | RTDOSE generator (DICOM-compliant, with auto-validation) · RTDOSE 生成（含 DICOM 合规与自动校验） |
 | `_make_rtplan.py` | RTPLAN generator · RTPLAN 生成 |
 | `_make_rtstruct.py` | RTSTRUCT generator · RTSTRUCT 生成 |
-| `_pymedphys_export.py` | Optional PyMedPhys-based reference implementation · 基于 PyMedPhys 的参考实现（可选） |
 
 ## Technical notes · 技术要点
 

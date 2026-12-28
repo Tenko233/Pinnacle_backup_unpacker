@@ -47,7 +47,6 @@ _*.txt
 !_make_rtdose.py
 !_make_rtplan.py
 !_make_rtstruct.py
-!_pymedphys_export.py
 
 # ---------- 其他 ----------
 *.log
