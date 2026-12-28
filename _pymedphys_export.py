@@ -4,8 +4,10 @@ sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="repla
 
 from pymedphys.pinnacle import PinnacleExport
 
-PATIENT_DIR = r"<patient_dir>"
-OUT_ROOT = r"<output_dir>"
+# Set these to your Pinnacle patient directory and output directory, or pass
+# them as the first two command-line arguments.
+PATIENT_DIR = sys.argv[1] if len(sys.argv) > 1 else r"<patient_dir>"
+OUT_ROOT = sys.argv[2] if len(sys.argv) > 2 else r"<output_dir>"
 
 pinnacle = PinnacleExport(PATIENT_DIR)
 

@@ -53,6 +53,33 @@ python pinnacle_app.py
 5. Click **"Export Selected Plans"** and pick an output directory.
    点击「Export Selected Plans」，选择输出目录。
 
+## Packaging · 打包
+
+Pre-built Windows release (no Python needed) · 预编译的 Windows 版本（无需安装 Python）：
+
+- `dist/PinnacleBackupExporter.exe` — portable single-file executable, just copy & double-click.
+- `dist/PinnacleBackupExporter_Setup.exe` — installer (Start Menu / desktop shortcut + uninstaller).
+
+From source · 从源码构建：
+
+```bash
+pip install -r requirements.txt
+pip install pyinstaller
+pyinstaller --noconfirm --onefile --windowed --clean --icon assets\app_icon.ico --add-data "assets\app_icon.ico;assets" --add-data "assets\app_icon.png;assets" --name PinnacleBackupExporter pinnacle_app.py
+```
+
+Installer · 安装包（需要 [Inno Setup](https://jrsoftware.org/isinfo.php)）：
+
+```bash
+iscc installer.iss
+```
+
+Headless self-test of a build · 构建自检（无界面）：
+
+```bash
+PinnacleBackupExporter.exe --selftest <backup.tar> <outdir> <logfile>
+```
+
 ## Modules · 模块说明
 
 | File · 文件 | Purpose · 作用 |

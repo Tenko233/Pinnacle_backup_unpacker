@@ -40,16 +40,17 @@ from pydicom.tag import Tag
 from pydicom.uid import ImplicitVRLittleEndian, generate_uid
 
 # ---------------------------------------------------------------------------
-# Configuration
+# Configuration (standalone use only -- edit before running this file directly)
 # ---------------------------------------------------------------------------
+# The GUI (pinnacle_app.py / pinnacle_core.py) passes the paths explicitly and
+# does not use these defaults.
 
-BASE = ""
-PLAN_NAME = "Plan_2"          # which Plan_N directory to export
-OUTPUT_DIR = ""
+BASE = ""          # patient directory, e.g. r"C:\data\Patient_0001"
+PLAN_NAME = "Plan_0"   # which Plan_N directory to export
+OUTPUT_DIR = ""    # output directory, e.g. r"C:\data\out"
 OUTPUT_FILENAME = "RTDOSE.dcm"
-# SOPInstanceUID of the corresponding RTPLAN (referenced by ReferencedRTPlanSequence).
-# Leave as empty string to omit the reference (DoseSummationType "PLAN" technically
-# requires it when a plan exists).
+# Optional: SOPInstanceUID of the corresponding RTPLAN (referenced by
+# ReferencedRTPlanSequence).  Leave empty to omit the reference.
 RTPLAN_SOP_UID = ""
 
 # ---------------------------------------------------------------------------
@@ -900,6 +901,9 @@ def generate_rtdose(patient_dir, plan_dir_name, output_dir, rtp_uid=None, rtstru
 # ---------------------------------------------------------------------------
 
 def main():
+    if not BASE or not OUTPUT_DIR:
+        print("Set BASE and OUTPUT_DIR at the top of this file before running it directly.")
+        return 1
     os.makedirs(OUTPUT_DIR, exist_ok=True)
     out_path, meta = generate_rtdose(BASE, PLAN_NAME, OUTPUT_DIR, rtp_uid=RTPLAN_SOP_UID)
     print(f"\nWROTE: {out_path}")

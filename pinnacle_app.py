@@ -11,6 +11,7 @@ Features:
 
 import os
 import queue
+import sys
 import tempfile
 import threading
 import tkinter as tk
@@ -19,10 +20,35 @@ from tkinter import filedialog, messagebox, ttk
 import pinnacle_core as core
 
 
+def _resource_path(rel_path):
+    """Resolve a bundled asset in both source runs and PyInstaller onefile builds."""
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, rel_path)
+
+
+def _set_window_icon(root):
+    """Set the Tk window title-bar / taskbar icon (separate from the EXE icon)."""
+    ico = _resource_path(os.path.join("assets", "app_icon.ico"))
+    png = _resource_path(os.path.join("assets", "app_icon.png"))
+    try:
+        if os.path.exists(png):
+            photo = tk.PhotoImage(file=png)
+            root.iconphoto(True, photo)
+            root._app_icon_photo = photo  # keep reference alive
+    except tk.TclError:
+        pass
+    try:
+        if os.path.exists(ico):
+            root.iconbitmap(ico)
+    except tk.TclError:
+        pass
+
+
 class PinnacleApp:
     def __init__(self, root):
         self.root = root
         root.title("Pinnacle Backup → DICOM Export Tool")
+        _set_window_icon(root)
         root.geometry("960x700")
 
         self.tar_files = []
@@ -252,6 +278,79 @@ class PinnacleApp:
         self.export_btn.configure(state="normal")
 
 
+def _selftest(args):
+    """Headless self-test (used to verify a frozen/PyInstaller build).
+
+    Usage: PinnacleBackupExporter.exe --selftest <tar> <outdir> <logfile>
+    """
+    import traceback
+
+    lines = []
+
+    def log(msg):
+        lines.append(str(msg))
+
+    log_path = args[2] if len(args) > 2 else os.path.join(
+        tempfile.gettempdir(), "pinnacle_selftest.log")
+
+    def finish():
+        try:
+            with open(log_path, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines))
+        except Exception:
+            pass
+
+    try:
+        import numpy
+        import pydicom
+        import pinnacle_core as core
+        import _make_rtplan  # noqa: F401
+        import _make_rtdose  # noqa: F401
+        import _make_rtstruct  # noqa: F401
+        import _make_dvh  # noqa: F401
+        log("imports ok: numpy=%s pydicom=%s" % (numpy.__version__, pydicom.__version__))
+    except Exception:
+        log(traceback.format_exc())
+        finish()
+        return
+
+    if len(args) < 2:
+        log("usage: --selftest <tar> <outdir> <logfile>")
+        finish()
+        return
+
+    tar, out_dir = args[0], args[1]
+    work_dir = os.path.join(tempfile.gettempdir(), "pinnacle_selftest_work")
+    try:
+        patients = core.scan_tar(tar)
+        log("scan: %d patient(s)" % len(patients))
+        for p in patients:
+            log("  %s %s mrn=%s plans=%s" % (
+                p["dir_name"], p["name"], p["mrn"],
+                [(pl["plan_id"], pl["plan_name"]) for pl in p["plans"]]))
+        if not patients:
+            log("no patients found")
+            finish()
+            return
+        p = patients[0]
+        pl = p["plans"][0]
+        plan_dir = "Plan_%s" % pl["plan_id"]
+        log("exporting %s / %s (%s)" % (p["dir_name"], plan_dir, pl["plan_name"]))
+        res = core.export_plan(tar, p["dir_name"], plan_dir, out_dir, work_dir,
+                               progress=log, with_dvh=False)
+        rtp, rtd, ct, rts, meta = res
+        log("export ok: rtp=%s rtd=%s rts=%s ct=%d meta=%s" % (rtp, rtd, rts, len(ct), meta))
+        for f in (rtp, rtd, rts):
+            try:
+                log("  %s: %d bytes" % (os.path.basename(f), os.path.getsize(f)))
+            except Exception:
+                pass
+    except Exception:
+        log(traceback.format_exc())
+
+    finish()
+
+
 def main():
     root = tk.Tk()
     PinnacleApp(root)
@@ -259,4 +358,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) > 1 and sys.argv[1] == "--selftest":
+        _selftest(sys.argv[2:])
+    else:
+        main()
