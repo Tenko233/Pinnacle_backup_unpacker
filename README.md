@@ -25,6 +25,8 @@ A desktop tool (Tkinter GUI) that unpacks Pinnacle Treatment Planning System (v1
     **RTSTRUCT** — ROI 轮廓 + POI 标记点（与 TPS 导出逐点一致）。
   - **CT** — copies the ready-made DICOM CT series from the backup.
     **CT** — 直接复制备份中现成的 DICOM CT 序列。
+  - **DVH** (optional) — cumulative dose-volume histograms written to the RTDOSE `DVH Sequence` (tick the **DVH** checkbox).
+    **DVH**（可选）— 把累积剂量体积直方图写入 RTDOSE 的 `DVH Sequence`（勾选 **DVH** 复选框）。
 
 ## Dependencies · 环境依赖
 
@@ -48,8 +50,8 @@ python pinnacle_app.py
    点击「Scan」列出所有患者。
 3. Expand a patient and check the plans to export.
    展开患者，勾选要导出的计划。
-4. Check the data types to export (CT / RTSTRUCT / RTPLAN / RTDOSE).
-   勾选要导出的数据类型（CT / RTSTRUCT / RTPLAN / RTDOSE）。
+4. Check the data types to export (CT / RTSTRUCT / RTPLAN / RTDOSE); tick **DVH** to also add dose-volume histograms to the RTDOSE.
+   勾选要导出的数据类型（CT / RTSTRUCT / RTPLAN / RTDOSE）；勾选 **DVH** 可同时在 RTDOSE 中写入剂量体积直方图。
 5. Click **"Export Selected Plans"** and pick an output directory.
    点击「Export Selected Plans」，选择输出目录。
 
@@ -89,6 +91,7 @@ PinnacleBackupExporter.exe --selftest <backup.tar> <outdir> <logfile>
 | `_make_rtdose.py` | RTDOSE generator (DICOM-compliant, with auto-validation) · RTDOSE 生成（含 DICOM 合规与自动校验） |
 | `_make_rtplan.py` | RTPLAN generator · RTPLAN 生成 |
 | `_make_rtstruct.py` | RTSTRUCT generator · RTSTRUCT 生成 |
+| `_make_dvh.py` | DVH (dose-volume histogram) generator for the RTDOSE DVH Sequence · RTDOSE 的 DVH（剂量体积直方图）序列生成 |
 
 ## Technical notes · 技术要点
 
@@ -98,8 +101,8 @@ PinnacleBackupExporter.exe --selftest <backup.tar> <outdir> <logfile>
   剂量归一化：逐射束按 `MonitorUnitInfo.PrescriptionDose` 在处方点归一化后求和。
 - Coordinate conversion (HFS): DICOM = `(X*10, -Y*10, -Z*10)` mm.
   坐标转换（HFS）：DICOM = `(X*10, -Y*10, -Z*10)` mm。
-- Transfer syntax: Explicit VR Little Endian (`1.2.840.10008.1.2.1`).
-  DICOM 传输语法：Explicit VR Little Endian（`1.2.840.10008.1.2.1`）。
+- Transfer syntax: Implicit VR Little Endian (`1.2.840.10008.1.2`), matching the Pinnacle CT.
+  DICOM 传输语法：Implicit VR Little Endian（`1.2.840.10008.1.2`），与 Pinnacle CT 一致。
 
 ## Disclaimer · 免责声明
 
