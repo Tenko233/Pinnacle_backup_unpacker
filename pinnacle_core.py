@@ -155,7 +155,7 @@ def export_ct(patient_dir, image_set_id, output_dir):
 
 
 def export_plan(tar_path, patient_dir_name, plan_dir_name, output_dir, work_dir, progress=None,
-                types=None):
+                types=None, with_dvh=True):
     """Extract a patient and export one plan's selected DICOM data.
 
     ``plan_dir_name`` is e.g. ``"Plan_0"``.  ``types`` is an iterable of the
@@ -183,34 +183,36 @@ def export_plan(tar_path, patient_dir_name, plan_dir_name, output_dir, work_dir,
     rtp_path = rtd_path = rtstruct_path = None
     ct_files = []
     meta = {}
+    rtstruct_uid = None
 
-    # RTPLAN + RTDOSE (RTDOSE references the RTPLAN, so RTPLAN is produced
-    # whenever RTDOSE is requested)
+    # CT + RTSTRUCT must come first: the RTPLAN references the structure set
+    # (ReferencedStructureSetSequence), so its SOPInstanceUID is needed up front.
+    need_rtstruct = "RTSTRUCT" in types or "RTPLAN" in types or "RTDOSE" in types
+    if "CT" in types or need_rtstruct:
+        ct_files = export_ct(patient_dir, image_set_id, output_dir)
+        if "CT" in types and ct_files:
+            log(f"Exporting CT ({len(ct_files)} slice(s))...")
+        if need_rtstruct and ct_files:
+            log(f"Generating RTSTRUCT ({plan_dir_name})...")
+            from _make_rtstruct import generate_rtstruct
+            rtstruct_path, rtstruct_uid = generate_rtstruct(
+                patient_dir, plan_dir_name, output_dir, image_set_id=image_set_id)
+        elif need_rtstruct and not ct_files:
+            log("No DICOM CT for this plan, skipping CT/RTSTRUCT export")
+
+    # RTPLAN + RTDOSE (RTDOSE references the RTPLAN)
     if "RTPLAN" in types or "RTDOSE" in types:
         log(f"Generating RTPLAN ({plan_dir_name})...")
         from _make_rtplan import generate_rtplan
-        rtp_path, rtp_uid = generate_rtplan(patient_dir, plan_dir_name, output_dir)
+        rtp_path, rtp_uid = generate_rtplan(patient_dir, plan_dir_name, output_dir,
+                                            rtstruct_uid=rtstruct_uid)
 
         if "RTDOSE" in types:
             log(f"Generating RTDOSE ({plan_dir_name})...")
             from _make_rtdose import generate_rtdose
             rtd_path, meta = generate_rtdose(patient_dir, plan_dir_name, output_dir,
-                                             rtp_uid=rtp_uid)
-
-    # CT + RTSTRUCT (RTSTRUCT references the CT, so CT is exported too when
-    # RTSTRUCT is requested)
-    if "CT" in types or "RTSTRUCT" in types:
-        ct_files = export_ct(patient_dir, image_set_id, output_dir)
-        if ct_files:
-            if "CT" in types:
-                log(f"Exporting CT ({len(ct_files)} slice(s))...")
-            if "RTSTRUCT" in types:
-                log(f"Generating RTSTRUCT ({plan_dir_name})...")
-                from _make_rtstruct import generate_rtstruct
-                rtstruct_path = generate_rtstruct(patient_dir, plan_dir_name, output_dir,
-                                                  image_set_id=image_set_id)
-        else:
-            log("No DICOM CT for this plan, skipping CT/RTSTRUCT export")
+                                             rtp_uid=rtp_uid, rtstruct_uid=rtstruct_uid,
+                                             with_dvh=with_dvh)
 
     if "RTDOSE" in types:
         log(f"Done: {plan_dir_name}, max dose {meta['max_dose_gy']:.3f} Gy")

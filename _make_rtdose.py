@@ -30,13 +30,14 @@ import re
 import struct
 import sys
 import time
+import uuid
 
 import numpy as np
 import pydicom
 from pydicom.dataset import Dataset, FileDataset, FileMetaDataset
 from pydicom.sequence import Sequence
 from pydicom.tag import Tag
-from pydicom.uid import ExplicitVRLittleEndian, generate_uid
+from pydicom.uid import ImplicitVRLittleEndian, generate_uid
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -57,8 +58,51 @@ RTPLAN_SOP_UID = ""
 
 RTDOSE_SOP_CLASS_UID = "1.2.840.10008.5.1.4.1.1.481.2"   # RT Dose Storage
 RTPLAN_SOP_CLASS_UID = "1.2.840.10008.5.1.4.1.1.481.5"   # RT Plan Storage
+RTSTRUCT_SOP_CLASS_UID = "1.2.840.10008.5.1.4.1.1.481.3"  # RT Structure Set Storage
 IMPLEMENTATION_CLASS_UID = "1.2.826.0.1.3680043.8.498.75006884747854523615841001"
-MANUFACTURER = "Pinnacle RTDOSE Export"
+MANUFACTURER = "Philips"
+
+# Stable UID root used for deterministic object UIDs
+_UID_ROOT = "1.2.826.0.1.3680043.8.498."
+
+
+def deterministic_uid(key):
+    """Stable UID derived from ``key`` so repeated exports keep the same identity.
+
+    This keeps the RTPLAN -> RTSTRUCT and RTDOSE -> RTPLAN references valid even
+    when the same plan is exported more than once.
+    """
+    u = uuid.uuid5(uuid.NAMESPACE_URL, key)
+    return _UID_ROOT + str(u.int)[:38]
+
+
+def compute_beam_mus(plan_dir, trial, points):
+    """Per-beam MU, normalised so the prescription point gets PrescriptionDose.
+
+    ``MU = PrescriptionDose / cgy_mu`` where ``cgy_mu`` is the dose at the beam's
+    prescription point, read from that beam's dose volume.
+    """
+    ox, oy, oz = trial["origin_x"], trial["origin_y"], trial["origin_z"]
+    vx, vy, vz = trial["voxel_x"], trial["voxel_y"], trial["voxel_z"]
+    dx, dy, dz = trial["dim_x"], trial["dim_y"], trial["dim_z"]
+    mus = {}
+    for beam in trial["beams"]:
+        bid = beam["dose_volume_id"]
+        if bid is None:
+            continue
+        bf = os.path.join(plan_dir, f"plan.Trial.binary.{int(bid):03d}")
+        if not os.path.isfile(bf):
+            continue
+        grid = read_dose_grid(bf, dx, dy, dz)
+        pt = points.get(beam["prescription_point"])
+        if not pt:
+            continue
+        idx = [(pt["x"] - ox) / vx, (dy - 1) - (pt["y"] - oy) / vy, (pt["z"] - oz) / vz]
+        cgy = trilinear_interpolation(idx, grid)
+        pd = beam.get("prescription_dose")
+        if cgy and pd:
+            mus[beam["name"]] = pd / cgy
+    return mus
 
 # ImageOrientationPatient for each supported patient position (PS3.3 C.7.6.2)
 _IMAGE_ORIENTATION_MAP = {
@@ -311,13 +355,38 @@ def read_image_uids(base, image_set_id):
     return (study.group(1) if study else None), (frame.group(1) if frame else None)
 
 
+def read_ct_study_info(patient_dir, image_set_id):
+    """Read study-level attributes from the first CT slice (DICOM).
+
+    Returns a dict with StudyDate/StudyTime/StudyID/StudyDescription/
+    AccessionNumber/ReferringPhysicianName.  Empty if the image set has no
+    DICOM CT (e.g. a Pinnacle-native phantom).
+    """
+    dcm_dir = os.path.join(patient_dir, f"ImageSet_{image_set_id}.DICOM")
+    if not os.path.isdir(dcm_dir):
+        return {}
+    files = sorted(f for f in os.listdir(dcm_dir) if f.lower().endswith(".dcm"))
+    if not files:
+        return {}
+    d = pydicom.dcmread(os.path.join(dcm_dir, files[0]), stop_before_pixels=True)
+    return {
+        "StudyDate": str(getattr(d, "StudyDate", "") or ""),
+        "StudyTime": str(getattr(d, "StudyTime", "") or ""),
+        "StudyID": str(getattr(d, "StudyID", "") or ""),
+        "StudyDescription": str(getattr(d, "StudyDescription", "") or ""),
+        "AccessionNumber": str(getattr(d, "AccessionNumber", "") or ""),
+        "ReferringPhysicianName": str(getattr(d, "ReferringPhysicianName", "") or ""),
+        "InstitutionName": str(getattr(d, "InstitutionName", "") or ""),
+    }
+
+
 # ---------------------------------------------------------------------------
 # RTDOSE construction
 # ---------------------------------------------------------------------------
 
 def build_rtdose(plan_dir, base, patient_position, trial, points, study_uid, frame_uid,
-                 rtp_uid=None, patient_name="", patient_id="", patient_birth_date="",
-                 patient_sex=""):
+                 rtp_uid=None, rtstruct_uid=None, study_info=None, patient_name="",
+                 patient_id="", patient_birth_date="", patient_sex="", with_dvh=True):
     dim_x, dim_y, dim_z = trial["dim_x"], trial["dim_y"], trial["dim_z"]
     voxel_x, voxel_y, voxel_z = trial["voxel_x"], trial["voxel_y"], trial["voxel_z"]
     origin_x, origin_y, origin_z = trial["origin_x"], trial["origin_y"], trial["origin_z"]
@@ -357,6 +426,7 @@ def build_rtdose(plan_dir, base, patient_position, trial, points, study_uid, fra
 
     # --- sum dose over beams ----------------------------------------------
     summed = None
+    summed_xyz = None  # 3D physical dose [x, y, z] (Pinnacle coords), for DVH
     for beam in trial["beams"]:
         bid = beam["dose_volume_id"]
         if bid is None:
@@ -398,6 +468,7 @@ def build_rtdose(plan_dir, base, patient_position, trial, points, study_uid, fra
 
         # physical dose in Gy for this beam
         values = n_frac * dose_grid * beam_mu / 100.0  # [x, y, z]
+        summed_xyz = values if summed_xyz is None else summed_xyz + values
 
         # flatten to DICOM pixel order: frame f (z=dim_z-1-f), row=y, col=x
         frame_values = values.transpose(2, 1, 0)[::-1]  # [z, y, x] then reverse z
@@ -418,16 +489,17 @@ def build_rtdose(plan_dir, base, patient_position, trial, points, study_uid, fra
         pixel_values = np.zeros(len(summed), dtype=np.uint16)
 
     # --- DICOM file meta --------------------------------------------------
-    sop_uid = generate_uid()
-    series_uid = generate_uid()
+    _plan_key = os.path.basename(plan_dir)
+    sop_uid = deterministic_uid(f"{patient_id}/{_plan_key}/RTDOSE")
+    series_uid = deterministic_uid(f"{patient_id}/{_plan_key}/RTDOSE-series")
     file_meta = FileMetaDataset()
     file_meta.MediaStorageSOPClassUID = RTDOSE_SOP_CLASS_UID
     file_meta.MediaStorageSOPInstanceUID = sop_uid
-    file_meta.TransferSyntaxUID = ExplicitVRLittleEndian
+    file_meta.TransferSyntaxUID = ImplicitVRLittleEndian
     file_meta.ImplementationClassUID = IMPLEMENTATION_CLASS_UID
 
     ds = FileDataset(OUTPUT_FILENAME, {}, file_meta=file_meta, preamble=b"\x00" * 128)
-    ds.is_implicit_VR = False
+    ds.is_implicit_VR = True
     ds.is_little_endian = True
 
     # --- SOP Common -------------------------------------------------------
@@ -447,12 +519,22 @@ def build_rtdose(plan_dir, base, patient_position, trial, points, study_uid, fra
 
     # --- General Study (Type 2 tags present) ------------------------------
     ds.StudyInstanceUID = study_uid
-    ds.StudyDate = time.strftime("%Y%m%d")
-    ds.StudyTime = time.strftime("%H%M%S")
-    ds.ReferringPhysicianName = ""
-    ds.AccessionNumber = ""
-    ds.StudyID = ""
-    ds.StudyDescription = ""
+    si = study_info or {}
+    ds.StudyDate = si.get("StudyDate") or time.strftime("%Y%m%d")
+    ds.StudyTime = si.get("StudyTime") or time.strftime("%H%M%S")
+    ds.ReferringPhysicianName = si.get("ReferringPhysicianName", "")
+    ds.AccessionNumber = si.get("AccessionNumber", "")
+    ds.StudyID = si.get("StudyID", "")
+    ds.StudyDescription = si.get("StudyDescription", "")
+    if study_uid:
+        study_ref = Dataset()
+        study_ref.ReferencedSOPClassUID = "1.2.840.10008.3.1.2.3.2"  # Detached Study Management
+        study_ref.ReferencedSOPInstanceUID = study_uid
+        ds.ReferencedStudySequence = Sequence([study_ref])
+
+    # --- General Image / Content ------------------------------------------
+    ds.ContentDate = ds.StudyDate
+    ds.ContentTime = ds.StudyTime
 
     # --- General Series ---------------------------------------------------
     ds.Modality = "RTDOSE"
@@ -466,12 +548,13 @@ def build_rtdose(plan_dir, base, patient_position, trial, points, study_uid, fra
 
     # --- General Equipment ------------------------------------------------
     ds.Manufacturer = MANUFACTURER
-    ds.ManufacturerModelName = ""
-    ds.SoftwareVersions = ""
+    ds.ManufacturerModelName = "Pinnacle3"
+    ds.SoftwareVersions = ["16.2.1", "16.2"]
+    ds.StationName = "pinns-1"
+    ds.OperatorsName = ""
 
     # --- General Image ----------------------------------------------------
     ds.InstanceNumber = "1"
-    ds.PatientPosition = patient_position
 
     # --- Image Plane ------------------------------------------------------
     ds.PixelSpacing = fmt_ds_list([spacing[0], spacing[1]])
@@ -506,12 +589,25 @@ def build_rtdose(plan_dir, base, patient_position, trial, points, study_uid, fra
         ref = Dataset()
         ref.ReferencedSOPClassUID = RTPLAN_SOP_CLASS_UID
         ref.ReferencedSOPInstanceUID = rtp_uid
+        # Referenced Fraction Group (Type 1C when DoseSummationType is PLAN/FRACTION)
+        fg_ref = Dataset()
+        fg_ref.ReferencedFractionGroupNumber = "1"
+        ref.ReferencedFractionGroupSequence = Sequence([fg_ref])
         ds.ReferencedRTPlanSequence = Sequence([ref])
+
+    # Referenced Structure Set (Type 3): only emitted when the DVH sequence is
+    # present (the DVH references ROI numbers from the RTSTRUCT).  The Pinnacle
+    # official export has no such sequence in the RTDOSE.
+    if with_dvh and rtstruct_uid:
+        ref = Dataset()
+        ref.ReferencedSOPClassUID = RTSTRUCT_SOP_CLASS_UID
+        ref.ReferencedSOPInstanceUID = rtstruct_uid
+        ds.ReferencedStructureSetSequence = Sequence([ref])
 
     # --- Pixel Data -------------------------------------------------------
     ds.PixelData = pixel_values.tobytes()
 
-    return ds, (max_dose_gy, scaling, summed)
+    return ds, (max_dose_gy, scaling, summed), summed_xyz
 
 
 def glob_rplan(directory):
@@ -724,7 +820,8 @@ def parse_patient_registry(patient_dir):
     return info, full_name, plans
 
 
-def generate_rtdose(patient_dir, plan_dir_name, output_dir, rtp_uid=None, image_set_id=None):
+def generate_rtdose(patient_dir, plan_dir_name, output_dir, rtp_uid=None, rtstruct_uid=None,
+                    image_set_id=None, with_dvh=True):
     """Generate a DICOM RTDOSE for one plan directory.
 
     Returns ``(out_path, meta)`` where ``meta`` holds max_dose_gy, scaling and
@@ -747,6 +844,7 @@ def generate_rtdose(patient_dir, plan_dir_name, output_dir, rtp_uid=None, image_
     )
 
     study_uid, frame_uid = read_image_uids(patient_dir, str(image_set_id))
+    study_info = read_ct_study_info(patient_dir, str(image_set_id))
     patient_position = parse_patient_position(plan_dir)
     trial = parse_trial(plan_dir)
     points = parse_points(plan_dir)
@@ -756,14 +854,41 @@ def generate_rtdose(patient_dir, plan_dir_name, output_dir, rtp_uid=None, image_
     # DICOM PatientID should be the hospital MRN (fall back to Pinnacle internal id)
     patient_id = str(info["mrn"] or info["patient_id"] or "")
 
-    ds, (max_dose_gy, scaling, summed) = build_rtdose(
+    ds, (max_dose_gy, scaling, summed), dose_xyz = build_rtdose(
         plan_dir, patient_dir, patient_position, trial, points, study_uid, frame_uid,
         rtp_uid=rtp_uid,
+        rtstruct_uid=rtstruct_uid,
+        study_info=study_info,
         patient_name=full_name,
         patient_id=patient_id,
         patient_birth_date=dob,
         patient_sex=sex,
+        with_dvh=with_dvh,
     )
+
+    # --- DVH (dose-volume histograms), if contour data is available ---
+    if with_dvh:
+        try:
+            from _make_dvh import build_dvh_sequence
+            dvh_seq = build_dvh_sequence(plan_dir, dose_xyz, trial)
+            if dvh_seq is not None:
+                ds.DVHSequence = dvh_seq
+        except Exception as exc:  # DVH is optional; never fail the RTDOSE for it
+            print(f"[DVH] skipped: {exc}")
+
+        # --- DVH normalisation point / dose (Type 3): the isocentre and its dose ---
+        try:
+            iso_pt = points.get("ISO")
+            if iso_pt:
+                ds.DVHNormalizationPoint = fmt_ds_list(convert_point(iso_pt, patient_position))
+                idx = [
+                    (iso_pt["x"] - trial["origin_x"]) / trial["voxel_x"],
+                    (trial["dim_y"] - 1) - (iso_pt["y"] - trial["origin_y"]) / trial["voxel_y"],
+                    (iso_pt["z"] - trial["origin_z"]) / trial["voxel_z"],
+                ]
+                ds.DVHNormalizationDoseValue = fmt_ds(trilinear_interpolation(idx, dose_xyz))
+        except Exception as exc:
+            print(f"[DVH] normalization point skipped: {exc}")
 
     out_path = os.path.join(output_dir, f"RTDOSE_{plan_dir_name}.dcm")
     pydicom.dcmwrite(out_path, ds, write_like_original=False)

@@ -16,12 +16,15 @@ import glob
 import pydicom
 from pydicom.dataset import Dataset, FileDataset, FileMetaDataset
 from pydicom.sequence import Sequence
-from pydicom.uid import ExplicitVRLittleEndian, generate_uid
+from pydicom.uid import ImplicitVRLittleEndian, generate_uid
 
 from _make_rtdose import (
     convert_point,
+    deterministic_uid,
+    fmt_ds,
     parse_patient_position,
     parse_patient_registry,
+    read_ct_study_info,
 )
 
 RTSTRUCT_SOP_CLASS_UID = "1.2.840.10008.5.1.4.1.1.481.3"
@@ -215,15 +218,15 @@ def generate_rtstruct(patient_dir, plan_dir_name, output_dir, image_set_id=None)
     patient_id = str(info["mrn"] or info["patient_id"] or "")
 
     # ---- file meta --------------------------------------------------------
-    sop_uid = generate_uid()
+    sop_uid = deterministic_uid(f"{patient_id}/{plan_dir_name}/RTSTRUCT")
     file_meta = FileMetaDataset()
     file_meta.MediaStorageSOPClassUID = RTSTRUCT_SOP_CLASS_UID
     file_meta.MediaStorageSOPInstanceUID = sop_uid
-    file_meta.TransferSyntaxUID = ExplicitVRLittleEndian
+    file_meta.TransferSyntaxUID = ImplicitVRLittleEndian
     file_meta.ImplementationClassUID = IMPLEMENTATION_CLASS_UID
 
     ds = FileDataset(None, {}, file_meta=file_meta, preamble=b"\x00" * 128)
-    ds.is_implicit_VR = False
+    ds.is_implicit_VR = True
     ds.is_little_endian = True
 
     # ---- SOP Common / General --------------------------------------------
@@ -234,10 +237,27 @@ def generate_rtstruct(patient_dir, plan_dir_name, output_dir, image_set_id=None)
     ds.SOPInstanceUID = sop_uid
     ds.Modality = "RTSTRUCT"
     ds.StudyInstanceUID = study_uid or generate_uid()
-    ds.SeriesInstanceUID = generate_uid()
+    # Study-level attributes from the CT (required by the General Study module)
+    si = read_ct_study_info(patient_dir, str(image_set_id)) if image_set_id is not None else {}
+    ds.StudyDate = si.get("StudyDate") or time.strftime("%Y%m%d")
+    ds.StudyTime = si.get("StudyTime") or time.strftime("%H%M%S")
+    ds.StudyID = si.get("StudyID", "")
+    ds.StudyDescription = si.get("StudyDescription", "")
+    ds.AccessionNumber = si.get("AccessionNumber", "")
+    ds.ReferringPhysicianName = si.get("ReferringPhysicianName", "")
+    ds.SeriesInstanceUID = deterministic_uid(f"{patient_id}/{plan_dir_name}/RTSTRUCT-series")
     ds.SeriesNumber = "1"
+    ds.SeriesDescription = "ARIA RadOnc Structure Sets"
     ds.Manufacturer = "Philips"
     ds.ManufacturerModelName = "Pinnacle3"
+    ds.SoftwareVersions = ["16.2.1", "16.2"]
+    ds.StationName = "pinns-1"
+    ds.OperatorsName = ""
+    if study_uid:
+        study_ref = Dataset()
+        study_ref.ReferencedSOPClassUID = "1.2.840.10008.3.1.2.3.2"
+        study_ref.ReferencedSOPInstanceUID = study_uid
+        ds.ReferencedStudySequence = Sequence([study_ref])
 
     # ---- Patient ----------------------------------------------------------
     ds.PatientName = full_name or "UNKNOWN"
@@ -248,8 +268,8 @@ def generate_rtstruct(patient_dir, plan_dir_name, output_dir, image_set_id=None)
         ds.PatientSex = sex
 
     # ---- Structure Set ----------------------------------------------------
-    ds.StructureSetLabel = plan_name
-    ds.StructureSetName = "POIandROI"
+    ds.StructureSetLabel = plan_name[:16]   # SH: max 16 characters
+    ds.StructureSetName = "POIandROI"       # LO
     ds.StructureSetDate = time.strftime("%Y%m%d")
     ds.StructureSetTime = time.strftime("%H%M%S")
     ds.ApprovalStatus = "UNAPPROVED"
@@ -296,7 +316,7 @@ def generate_rtstruct(patient_dir, plan_dir_name, output_dir, image_set_id=None)
                 dcm = convert_point(pt, patient_position)
                 c.ContourGeometricType = "POINT"
                 c.NumberOfContourPoints = "1"
-                c.ContourData = [dcm[0], dcm[1], dcm[2]]
+                c.ContourData = [fmt_ds(dcm[0]), fmt_ds(dcm[1]), fmt_ds(dcm[2])]
                 uid = _nearest_slice_uid(dcm[2], slices)
                 if uid:
                     img = Dataset()
@@ -312,7 +332,7 @@ def generate_rtstruct(patient_dir, plan_dir_name, output_dir, image_set_id=None)
                 z_dcm = None
                 for (x, y, z) in curve:
                     dcm = convert_point({"x": x, "y": y, "z": z}, patient_position)
-                    data += [dcm[0], dcm[1], dcm[2]]
+                    data += [fmt_ds(dcm[0]), fmt_ds(dcm[1]), fmt_ds(dcm[2])]
                     z_dcm = dcm[2]
                 c.NumberOfContourPoints = str(len(curve))
                 c.ContourData = data
@@ -360,4 +380,4 @@ def generate_rtstruct(patient_dir, plan_dir_name, output_dir, image_set_id=None)
 
     out_path = os.path.join(output_dir, f"RTSTRUCT_{plan_dir_name}.dcm")
     pydicom.dcmwrite(out_path, ds, write_like_original=False)
-    return out_path
+    return out_path, sop_uid

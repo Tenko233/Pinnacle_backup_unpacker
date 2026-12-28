@@ -69,10 +69,12 @@ class PinnacleApp:
         self.var_rs = tk.BooleanVar(value=True)
         self.var_rp = tk.BooleanVar(value=True)
         self.var_rd = tk.BooleanVar(value=True)
+        self.var_dvh = tk.BooleanVar(value=False)
         ttk.Checkbutton(bottom, text="CT", variable=self.var_ct).pack(side="left")
         ttk.Checkbutton(bottom, text="RTSTRUCT", variable=self.var_rs).pack(side="left")
         ttk.Checkbutton(bottom, text="RTPLAN", variable=self.var_rp).pack(side="left")
         ttk.Checkbutton(bottom, text="RTDOSE", variable=self.var_rd).pack(side="left")
+        ttk.Checkbutton(bottom, text="DVH", variable=self.var_dvh).pack(side="left")
         self.progress = ttk.Progressbar(bottom, mode="indeterminate")
         self.progress.pack(side="left", fill="x", expand=True, padx=8)
 
@@ -232,7 +234,7 @@ class PinnacleApp:
                 self.log(f"=== Exporting {patient['dir_name']} / {plan_dir} ({plan['plan_name']}) ===")
                 try:
                     core.export_plan(tar, patient["dir_name"], plan_dir, out_dir, work_dir,
-                                     progress=self.log, types=types)
+                                     progress=self.log, types=types, with_dvh=self.var_dvh.get())
                 except Exception as e:
                     self.log(f"[Error] export failed: {e}")
             self.log("All done.")
