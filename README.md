@@ -52,8 +52,8 @@ python pinnacle_app.py
    展开患者，勾选要导出的计划。
 4. Check the data types to export (CT / RTSTRUCT / RTPLAN / RTDOSE); tick **DVH** to also add dose-volume histograms to the RTDOSE.
    勾选要导出的数据类型（CT / RTSTRUCT / RTPLAN / RTDOSE）；勾选 **DVH** 可同时在 RTDOSE 中写入剂量体积直方图。
-5. Click **"Export Selected Plans"** and pick an output directory.
-   点击「Export Selected Plans」，选择输出目录。
+5. Click **"Export Selected Plans"** and pick an output directory. Each patient's data is written to its own subfolder named `<ID>_<name>` (MRN + patient name), containing a `CT/` folder and the RTSTRUCT / RTPLAN / RTDOSE DICOM files; plans of the same patient share that folder.
+   点击「Export Selected Plans」，选择输出目录。每个患者的数据单独写入 `<ID>_<姓名>`（病历号 + 姓名）子文件夹，内含 `CT/` 子文件夹及 RTSTRUCT / RTPLAN / RTDOSE DICOM 文件；同一患者的多个计划放在同一个患者文件夹中。
 
 ## Packaging · 打包
 

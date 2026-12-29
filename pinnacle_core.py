@@ -94,6 +94,40 @@ def scan_tar(tar_path):
     return list(patients.values())
 
 
+_INVALID_FOLDER_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_WINDOWS_RESERVED_NAMES = (
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+
+
+def patient_folder_name(mrn, name, fallback=""):
+    """Return a Windows-safe ``<ID>_<name>`` folder name for one patient.
+
+    Characters that are not allowed in Windows path components are replaced
+    with ``_``.  When the MRN or name is empty it is omitted; if both are
+    missing, ``fallback`` (usually the Pinnacle ``Patient_N`` directory name)
+    is used instead.
+    """
+    def _clean(value):
+        value = _INVALID_FOLDER_CHARS.sub("_", str(value or ""))
+        value = value.strip().rstrip(". ")
+        if not value:
+            return ""
+        base = value.split(".")[0].upper()
+        if base in _WINDOWS_RESERVED_NAMES:
+            value = "_" + value
+        return value
+
+    id_part = _clean(mrn)
+    name_part = _clean(name)
+    if not name_part.strip("^_"):
+        name_part = ""
+    folder = "_".join(part for part in (id_part, name_part) if part)
+    return folder or _clean(fallback) or "Patient"
+
+
 def extract_patient(tar_path, patient_dir_name, dest_root):
     """Extract a patient directory from the tar into ``dest_root``.
 
@@ -158,6 +192,8 @@ def export_plan(tar_path, patient_dir_name, plan_dir_name, output_dir, work_dir,
                 types=None, with_dvh=True):
     """Extract a patient and export one plan's selected DICOM data.
 
+    The output goes into ``<output_dir>/<ID>_<name>`` (one folder per patient,
+    see :func:`patient_folder_name`); plans of the same patient share it.
     ``plan_dir_name`` is e.g. ``"Plan_0"``.  ``types`` is an iterable of the
     data to export: any of ``"CT"``, ``"RTSTRUCT"``, ``"RTPLAN"``, ``"RTDOSE"``
     (default: all four).  Returns
@@ -176,7 +212,12 @@ def export_plan(tar_path, patient_dir_name, plan_dir_name, output_dir, work_dir,
 
     # determine the plan's primary CT image set
     from _make_rtdose import parse_patient_registry
-    _info, _name, plans = parse_patient_registry(patient_dir)
+    _info, full_name, plans = parse_patient_registry(patient_dir)
+    patient_id = _info.get("mrn") or _info.get("patient_id") or ""
+    output_dir = os.path.join(
+        output_dir, patient_folder_name(patient_id, full_name, patient_dir_name))
+    os.makedirs(output_dir, exist_ok=True)
+    log(f"Output folder: {output_dir}")
     plan = next((p for p in plans if f"Plan_{p['plan_id']}" == plan_dir_name), None)
     image_set_id = plan["primary_ct"] if plan else 0
 
