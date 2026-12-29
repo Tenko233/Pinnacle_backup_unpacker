@@ -54,8 +54,12 @@ class PinnacleApp:
         self.tar_files = []
         self.patients = []
         self.msg_queue = queue.Queue()
+        self._tooltip = None
+        self._tooltip_label = None
+        self._tar_popdown_path = None
 
         self._build_ui()
+        self._setup_tar_tooltip()
         self.root.after(100, self._drain_queue)
 
     # ---- UI -----------------------------------------------------------------
@@ -135,6 +139,7 @@ class PinnacleApp:
             self._update_tar_combo()
 
     def _update_tar_combo(self):
+        self._hide_tar_tooltip()
         n = len(self.tar_files)
         if n:
             self.tar_combo["values"] = self.tar_files
@@ -142,6 +147,118 @@ class PinnacleApp:
         else:
             self.tar_combo["values"] = []
             self.tar_combo.set("No files selected")
+
+    # ---- tooltips -----------------------------------------------------------
+    def _setup_tar_tooltip(self):
+        """Bind hover tooltips for the tar dropdown entries and the field."""
+        self._hide_tip_cmd = self.root.register(self._hide_tar_tooltip)
+        self._list_motion_cmd = self.root.register(self._on_tar_list_motion)
+        try:
+            self.root.update_idletasks()
+            popdown = str(self.root.tk.call(
+                "ttk::combobox::PopdownWindow", self.tar_combo))
+            self._tar_popdown_path = popdown
+            for child in self.root.tk.call("winfo", "children", f"{popdown}.f"):
+                child = str(child)
+                if str(self.root.tk.call("winfo", "class", child)) == "Listbox":
+                    self.root.tk.call("bind", child, "<Motion>",
+                                      f"{self._list_motion_cmd} %W %x %y")
+                    self.root.tk.call("bind", child, "<Leave>", self._hide_tip_cmd)
+                    self.root.tk.call("bind", child, "<ButtonPress-1>", self._hide_tip_cmd)
+                    self.root.tk.call("bind", child, "<Unmap>", self._hide_tip_cmd)
+                    break
+        except tk.TclError:
+            pass
+        self.tar_combo.bind("<Motion>", self._on_tar_field_motion, add="+")
+        self.tar_combo.bind("<Leave>", lambda _e: self._hide_tar_tooltip(), add="+")
+        self.tar_combo.bind("<ButtonPress-1>", lambda _e: self._hide_tar_tooltip(), add="+")
+
+    def _create_tooltip(self):
+        tip = tk.Toplevel(self.root)
+        tip.withdraw()
+        tip.overrideredirect(True)
+        try:
+            tip.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        label = tk.Label(
+            tip, text="", justify="left", anchor="w",
+            background="#ffffe0", foreground="#000000",
+            relief="solid", borderwidth=1, padx=6, pady=4, wraplength=720,
+        )
+        label.pack()
+        self._tooltip = tip
+        self._tooltip_label = label
+
+    def _show_tar_tooltip(self, text, x_root, y_root):
+        if not text:
+            self._hide_tar_tooltip()
+            return
+        if self._tooltip is None or not self._tooltip.winfo_exists():
+            self._create_tooltip()
+        self._tooltip_label.configure(text=text)
+        self._tooltip.update_idletasks()
+        w = self._tooltip.winfo_reqwidth()
+        h = self._tooltip.winfo_reqheight()
+        sw = self._tooltip.winfo_screenwidth()
+        sh = self._tooltip.winfo_screenheight()
+        x = x_root + 18
+        if x + w > sw - 8:
+            x = x_root - w - 18
+        y = y_root + 22
+        if y + h > sh - 8:
+            y = y_root - h - 12
+        x = max(8, min(x, sw - w - 8))
+        y = max(8, min(y, sh - h - 8))
+        self._tooltip.geometry(f"+{x}+{y}")
+        self._tooltip.deiconify()
+        self._tooltip.lift()
+
+    def _hide_tar_tooltip(self):
+        if self._tooltip is not None and self._tooltip.winfo_exists():
+            self._tooltip.withdraw()
+
+    def _on_tar_field_motion(self, event):
+        """Hovering the closed field shows the full paths of all selected tars."""
+        if self._tar_popdown_path:
+            try:
+                if self.root.tk.call("winfo", "ismapped", self._tar_popdown_path):
+                    self._hide_tar_tooltip()
+                    return
+            except tk.TclError:
+                pass
+        if not self.tar_files:
+            self._hide_tar_tooltip()
+            return
+        limit = 12
+        text = "\n".join(self.tar_files[:limit])
+        if len(self.tar_files) > limit:
+            text += f"\n... (+{len(self.tar_files) - limit} more)"
+        self._show_tar_tooltip(text, event.x_root, event.y_root)
+
+    def _on_tar_list_motion(self, widget_path, x, y):
+        """Show the full path of the dropdown entry under the pointer."""
+        try:
+            x = int(float(x))
+            y = int(float(y))
+            idx = int(self.root.tk.call(str(widget_path), "nearest", y))
+            bbox = self.root.tk.call(str(widget_path), "bbox", idx)
+            if not bbox:
+                self._hide_tar_tooltip()
+                return
+            bx, by, bw, bh = (int(float(v)) for v in bbox)
+            if not (bx <= x <= bx + bw and by <= y <= by + bh):
+                self._hide_tar_tooltip()
+                return
+            text = str(self.root.tk.call(str(widget_path), "get", idx))
+        except (tk.TclError, ValueError):
+            self._hide_tar_tooltip()
+            return
+        if not text:
+            self._hide_tar_tooltip()
+            return
+        self._show_tar_tooltip(
+            text, self.root.winfo_pointerx(), self.root.winfo_pointery())
 
     def _on_tar_select(self, _event):
         # keep the summary text; the dropdown itself already listed the files
